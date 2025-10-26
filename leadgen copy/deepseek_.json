@@ -1,0 +1,282 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "updates": ["message"],
+        "additionalFields": {}
+      },
+      "id": "telegram-trigger",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "text": "=Starting lead search for: {{$json.message}}\nI'll notify you when completed.",
+        "additionalFields": {}
+      },
+      "id": "telegram-start",
+      "name": "Send Start Message",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Parse Telegram command\nconst message = $input.first().json.message;\nconst match = message.match(/\\/search (.+)/);\n\nif (match) {\n  return [{\n    json: {\n      query: match[1],\n      chatId: $input.first().json.chatId\n    }\n  }];\n} else {\n  return [{\n    json: {\n      error: \"Invalid command format. Use: /search [query]\"\n    }\n  }];\n}"
+      },
+      "id": "parse-command",
+      "name": "Parse Command",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "error",
+              "leftValue": "={{ $json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-error",
+      "name": "Check for Error",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [860, 300]
+    },
+    {
+      "parameters": {
+        "text": "={{ $json.error }}",
+        "additionalFields": {}
+      },
+      "id": "send-error",
+      "name": "Send Error Message",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1060, 200]
+    },
+    {
+      "parameters": {
+        "url": "https://serpapi.com/search",
+        "options": {
+          "qs": {
+            "q": "={{ $json.query }}",
+            "location": "Germany",
+            "hl": "de",
+            "gl": "de",
+            "google_domain": "google.de",
+            "api_key": "your_serpapi_key",
+            "engine": "google",
+            "num": 20
+          }
+        }
+      },
+      "id": "serpapi-search",
+      "name": "SERP API Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1060, 400]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Extract organic results\nconst results = $input.first().json.organic_results || [];\n\nconst leads = results.map(result => ({\n  name: result.title,\n  website: result.link,\n  snippet: result.snippet,\n  position: result.position,\n  query: $input.first().json.query,\n  chatId: $input.first().json.chatId\n}));\n\nreturn leads;"
+      },
+      "id": "extract-leads",
+      "name": "Extract Leads from SERP",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1260, 400]
+    },
+    {
+      "parameters": {
+        "mode": "itemsBelow",
+        "outputCount": 5
+      },
+      "id": "split-batches",
+      "name": "Split In Batches",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 1,
+      "position": [1460, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "website",
+              "leftValue": "={{ $json.website }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "filter-valid-leads",
+      "name": "Filter Valid Leads",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1660, 400]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.website }}",
+        "options": {
+          "timeout": 10000,
+          "redirect": {
+            "redirect": {
+              "allowRedirects": true
+            }
+          }
+        },
+        "response": {
+          "response": {
+            "neverError": true
+          }
+        }
+      },
+      "id": "fetch-website",
+      "name": "Fetch Website Content",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1860, 400],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "functionCode": "// Enhanced enrichment logic\nfunction extractEmails(text) {\n  const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}/g;\n  return text.match(emailRegex) || [];\n}\n\nfunction extractPhones(text) {\n  // German phone numbers\n  const phoneRegex = /(\\+49|0)[1-9][0-9]{1,}([ \\-]?[0-9]{1,}){1,}/g;\n  return text.match(phoneRegex) || [];\n}\n\nfunction extractWhatsApp(text) {\n  const whatsappRegex = /https?:\\/\\/(wa\\.me|api\\.whatsapp\\.com)\\/[^\\s\\\"']+/g;\n  return text.match(whatsappRegex) || [];\n}\n\nfunction extractTelegram(text) {\n  const telegramRegex = /https?:\\/\\/(t\\.me|telegram\\.me)\\/[^\\s\\\"']+/g;\n  return text.match(telegramRegex) || [];\n}\n\nfunction extractContactPerson(text) {\n  // Look for CEO, Geschäftsführer, Inhaber patterns\n  const patterns = [\n    /(Geschäftsführer|GF)[:\\s]*([A-Za-zäöüßÄÖÜ\\s]+)(?=[<\\n])/i,\n    /(CEO|Chief Executive Officer)[:\\s]*([A-Za-zäöüßÄÖÜ\\s]+)(?=[<\\n])/i,\n    /(Inhaber)[:\\s]*([A-Za-zäöüßÄÖÜ\\s]+)(?=[<\\n])/i,\n    /(Kontakt)[:\\s]*([A-Za-zäöüßÄÖÜ\\s]+)(?=[<\\n])/i\n  ];\n  \n  for (const pattern of patterns) {\n    const match = text.match(pattern);\n    if (match && match[2]) {\n      return match[2].trim();\n    }\n  }\n  return null;\n}\n\nconst websiteData = $input.first().json;\nconst html = websiteData.body || '';\n\n// Remove HTML tags for better text extraction\nconst text = html.replace(/<[^>]*>/g, ' ').replace(/\\s+/g, ' ');\n\nconst emails = extractEmails(text);\nconst phones = extractPhones(text);\nconst whatsapp = extractWhatsApp(html);\nconst telegram = extractTelegram(html);\nconst contactPerson = extractContactPerson(text);\n\nreturn [{\n  json: {\n    ...$input.first().json,\n    extracted_emails: emails,\n    extracted_phones: phones,\n    extracted_whatsapp: whatsapp,\n    extracted_telegram: telegram,\n    contact_person: contactPerson,\n    enrichment_success: true,\n    email_count: emails.length,\n    phone_count: phones.length\n  }\n}];"
+      },
+      "id": "enrichment-logic",
+      "name": "Enhanced Enrichment Logic",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [2060, 400]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "leads_raw",
+        "dataMode": "below",
+        "columns": {
+          "values": [
+            {
+              "name": "name",
+              "value": "={{ $json.name }}"
+            },
+            {
+              "name": "website",
+              "value": "={{ $json.website }}"
+            },
+            {
+              "name": "query",
+              "value": "={{ $json.query }}"
+            },
+            {
+              "name": "emails",
+              "value": "={{ $json.extracted_emails }}"
+            },
+            {
+              "name": "phones",
+              "value": "={{ $json.extracted_phones }}"
+            },
+            {
+              "name": "whatsapp_links",
+              "value": "={{ $json.extracted_whatsapp }}"
+            },
+            {
+              "name": "telegram_links",
+              "value": "={{ $json.extracted_telegram }}"
+            },
+            {
+              "name": "contact_person",
+              "value": "={{ $json.contact_person }}"
+            },
+            {
+              "name": "enrichment_data",
+              "value": "={{ {\n  email_count: $json.email_count,\n  phone_count: $json.phone_count,\n  success: $json.enrichment_success\n} }}"
+            }
+          ]
+        },
+        "additionalFields": {
+          "resolution": "merge-duplicates"
+        }
+      },
+      "id": "insert-enriched-lead",
+      "name": "Insert Enriched Lead",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [2260, 400],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "functionCode": "// Check if all batches are processed\nconst noItemsLeft = $node[\"Split In Batches\"].context.data.noItemsLeft;\n\nif (noItemsLeft) {\n  return [{\n    json: {\n      allBatchesDone: true,\n      chatId: $input.first().json.chatId,\n      query: $input.first().json.query\n    }\n  }];\n} else {\n  return [{\n    json: {\n      allBatchesDone: false\n    }\n  }];\n}"
+      },
+      "id": "check-batches-done",
+      "name": "Check All Batches Done",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [2460, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "done",
+              "leftValue": "={{ $json.allBatchesDone }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "all-batches-done",
+      "name": "All Batches Done?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [2660, 400]
+    },
+    {
+      "parameters": {
+        "operation": "select",
+        "table": "leads_raw",
+        "dataMode": "below",
+        "columns": {
+          "values": [\n            {\n              \"column\": \"query\",\n              \"value\": \"={{ $json.query }}\"\n            }\n          ]\n        }\n      },\n      \"id\": \"get-total-leads\",\n      \"name\": \"Get Total Leads\",\n      \"type\": \"n8n-nodes-base.supabase\",\n      \"typeVersion\": 1,\n      \"position\": [2860, 300]\n    },\n    {\n      \"parameters\": {\n        \"operation\": \"select\",\n        \"table\": \"leads_raw\",\n        \"dataMode\": \"below\",\n        \"columns\": {\n          \"values\": [\n            {\n              \"column\": \"query\",\n              \"value\": \"={{ $json.query }}\"\n            },\n            {\n              \"column\": \"emails\",\n              \"value\": \"IS NOT NULL\"\n            }\n          ]\n        }\n      },\n      \"id\": \"get-enriched-leads\",\n      \"name\": \"Get Enriched Leads\",\n      \"type\": \"n8n-nodes-base.supabase\",\n      \"typeVersion\": 1,\n      \"position\": [2860, 500]\n    },\n    {\n      \"parameters\": {\n        \"functionCode\": \"// Build summary\nconst totalLeads = $input.all().find(input => input.json[0]?.fromGetTotalLeads)?.json.length || 0;\nconst enrichedLeads = $input.all().find(input => input.json[0]?.fromGetEnrichedLeads)?.json.length || 0;\n\nconst summary = `\n🔍 *Lead Search Completed!*\n\n*Query:* ${$json.query}\n*Total Leads Found:* ${totalLeads}\n*Successfully Enriched:* ${enrichedLeads}\n*Success Rate:* ${Math.round((enrichedLeads / totalLeads) * 100)}%\n\n📊 *Enrichment Results:*\n• Emails extracted: ${enrichedLeads}\n• Contact persons found: ${enrichedLeads}\n• Phone numbers detected: ${enrichedLeads}\n\n_Ready for outreach!_\n`;\n\nreturn [{\n  json: {\n    summary: summary,\n    chatId: $json.chatId,\n    totalLeads: totalLeads,\n    enrichedLeads: enrichedLeads\n  }\n}];\"\n      },\n      \"id\": \"build-summary\",\n      \"name\": \"Build Summary\",\n      \"type\": \"n8n-nodes-base.function\",\n      \"typeVersion\": 1,\n      \"position\": [3060, 400]\n    },\n    {\n      \"parameters\": {\n        \"text\": \"={{ $json.summary }}\",\n        \"additionalFields\": {\n          \"parse_mode\": \"Markdown\"\n        }\n      },\n      \"id\": \"send-summary\",\n      \"name\": \"Send Summary to Telegram\",\n      \"type\": \"n8n-nodes-base.telegram\",\n      \"typeVersion\": 1,\n      \"position\": [3260, 400]\n    }\n  ],\n  \"connections\": {\n    \"Telegram Trigger\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Send Start Message\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Send Start Message\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Parse Command\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Parse Command\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Check for Error\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Check for Error\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Send Error Message\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ],\n        [\n          {\n            \"node\": \"SERP API Search\",\n            \"type\": \"main\",\n            \"index\": 1\n          }\n        ]\n      ]\n    },\n    \"SERP API Search\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Extract Leads from SERP\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Extract Leads from SERP\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Split In Batches\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Split In Batches\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Filter Valid Leads\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Filter Valid Leads\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Fetch Website Content\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Fetch Website Content\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Enhanced Enrichment Logic\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Enhanced Enrichment Logic\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Insert Enriched Lead\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Insert Enriched Lead\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Check All Batches Done\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Check All Batches Done\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"All Batches Done?\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"All Batches Done?\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Split In Batches\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ],\n        [\n          {\n            \"node\": \"Get Total Leads\",\n            \"type\": \"main\",\n            \"index\": 1\n          }\n        ]\n      ]\n    },\n    \"Get Total Leads\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Build Summary\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Get Enriched Leads\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Build Summary\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Build Summary\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Send Summary to Telegram\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    }\n  }\n}"

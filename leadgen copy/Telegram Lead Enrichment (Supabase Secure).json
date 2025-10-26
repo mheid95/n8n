@@ -1,0 +1,512 @@
+{
+  "name": "Telegram Lead Enrichment (Supabase Secure)",
+  "nodes": [
+    {
+      "parameters": {
+        "functionCode": "const inserted = $json || {}; const rec = Array.isArray(inserted) ? (inserted[0] || {}) : (inserted.data?.[0] || inserted || {}); return [{ json: { lead_id: rec.id || $json.id || null, website: $json.website || rec.website || null, name: $json.name || rec.name || null, address: $json.address || rec.address || null, city: $json.city || rec.city || null, country_code: ($json.country_code || rec.country_code || '').toString() || '', query: $json.query || rec.query || '' , chatId: $node[\"Set Search\"].json.chatId }}];"
+      },
+      "name": "Prep Enrichment",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        -368
+      ],
+      "id": "1b505ef9-0968-4e0c-b469-958575c031a6"
+    },
+    {
+      "parameters": {
+        "url": "={{\n  $json.website && $json.website.match(/^https?:\\/\\//)\n    ? $json.website\n    : $json.website\n      ? `http://${$json.website.replace(/^\\/+/, '')}`\n      : null\n}}\n",
+        "responseFormat": "string",
+        "options": {
+          "followRedirect": true
+        },
+        "headerParametersUi": {
+          "parameter": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+            }
+          ]
+        }
+      },
+      "name": "Fetch Website HTML",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [
+        1264,
+        -368
+      ],
+      "id": "8ff4140e-5cf4-44a1-9de5-e286647927bb"
+    },
+    {
+      "parameters": {
+        "functionCode": "const html = $json.body || ''; const text = html.replace(/<script[\\s\\S]*?<\\/script>/gi, ' ').replace(/<style[\\s\\S]*?<\\/style>/gi, ' ').replace(/<[^>]+>/g, ' '); const emailRegex = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/ig; const emails = Array.from(new Set((text.match(emailRegex) || []))).slice(0, 5); const telHrefRegex = /href=[\"']tel:([^\"']+)[\"']/ig; let telMatches = []; let t; while((t = telHrefRegex.exec(html)) !== null) telMatches.push(t[1]); const phoneRegex = /(\\+?\\d[\\d\\-\\s()]{6,}\\d)/g; const phones = Array.from(new Set((telMatches.concat(text.match(phoneRegex) || [])).map(p => p.trim()))).slice(0, 5); const pageText = text.toLowerCase().slice(0, 20000); return [{ json: { html, pageText, emails, phones, lead_id: $json.lead_id, website: $json.website, address: $json.address, city: $json.city, country_code: $json.country_code, query: $json.query, chatId: $json.chatId } }];"
+      },
+      "name": "Extract Email/Phone/Text",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        1488,
+        -368
+      ],
+      "id": "3566cb66-da83-4e8d-b6c4-8c51b3b94fbf"
+    },
+    {
+      "parameters": {
+        "functionCode": "function detectLang(countryCode, address) { if (countryCode) { const c = countryCode.toUpperCase(); if (['DE','AT','CH'].includes(c)) return 'de'; if (['ES','MX','AR','CO','CL','PE','UY'].includes(c)) return 'es'; return 'en'; } const addr = (address||'').toLowerCase(); if (/\\b(berlin|münchen|muenchen|hamburg|köln|stuttgart)\\b/.test(addr)) return 'de'; if (/\\b(madrid|barcelona|sevilla|valencia|zaragoza)\\b/.test(addr)) return 'es'; if (/\\b(london|new york|boston|manchester|los angeles)\\b/.test(addr)) return 'en'; return 'en'; } const lang = detectLang($json.country_code, ($json.address || '') + ' ' + ($json.city || '')); return [{ json: { ...$json, lang } }];"
+      },
+      "name": "Detect Lang (country/fallback)",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        1712,
+        -368
+      ],
+      "id": "6daecacb-7d21-44b5-9eb9-330adae61be8"
+    },
+    {
+      "parameters": {
+        "url": "=<REPLACE_WITH_YOUR_SUPABASE_URL>/rest/v1/industries_multilang?select=id,{{lang}}_keywords",
+        "options": {}
+      },
+      "name": "Load Industry Keywords (lang)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [
+        1936,
+        -368
+      ],
+      "id": "520af107-4a66-445b-ac73-b8ea695aa343"
+    },
+    {
+      "parameters": {
+        "functionCode": "const item = $json; const industries = $items(\"Load Industry Keywords (lang)\").map(i=>i.json) || []; const pageText = (item.pageText||'').toLowerCase(); let best = { id: null, score: 0, found: [] }; for (const ind of industries) { const cols = Object.keys(ind).filter(k=>k!=='id'); if (cols.length === 0) continue; const kwRaw = (ind[cols[0]]||'').toString(); const keywords = kwRaw.split(',').map(k=>k.trim().toLowerCase()).filter(Boolean); const found = []; for (const kw of keywords) { if (kw.length < 2) continue; if (pageText.includes(kw)) found.push(kw); } if (found.length > best.score) best = { id: ind.id, score: found.length, found }; } return [{ json: { lead_id: item.lead_id, email: item.emails?.[0] || null, phone: item.phones?.[0] || null, industry_id: best.id, matched_keywords: best.found.join(', '), source_url: item.website, query: item.query, chatId: item.chatId } }];"
+      },
+      "name": "Match Industry Keywords",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        2160,
+        -368
+      ],
+      "id": "dd9eaaa9-11c2-4a28-8417-eac9ea0244ab"
+    },
+    {
+      "parameters": {
+        "requestMethod": "POST",
+        "url": "=<REPLACE_WITH_YOUR_SUPABASE_URL>/rest/v1/leads_enriched",
+        "jsonParameters": true,
+        "options": {},
+        "bodyParametersJson": "{\"lead_id\":{{$json.lead_id}},\"email\":\"{{$json.email}}\",\"phone\":\"{{$json.phone}}\",\"industry_id\":{{$json.industry_id || null}},\"matched_keywords\":\"{{$json.matched_keywords}}\",\"source_url\":\"{{$json.source_url}}\",\"query\":\"{{$json.query}}\"}",
+        "headerParametersJson": "{\"apikey\":\"<REPLACE_WITH_YOUR_SUPABASE_SERVICE_KEY>\",\"Authorization\":\"Bearer <REPLACE_WITH_YOUR_SUPABASE_SERVICE_KEY>\",\"Content-Type\":\"application/json\"}"
+      },
+      "name": "Insert leads_enriched",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [
+        2384,
+        -368
+      ],
+      "id": "1e922445-f63e-4413-96df-2a3073cf991d"
+    },
+    {
+      "parameters": {
+        "url": "=<REPLACE_WITH_YOUR_SUPABASE_URL>/rest/v1/leads_raw?query=eq.{{ENCODED_QUERY}}&select=id",
+        "options": {}
+      },
+      "name": "Get total leads for query",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [
+        -528,
+        -144
+      ],
+      "id": "5825dbd3-77e3-406e-b7d4-0f40856af141"
+    },
+    {
+      "parameters": {
+        "url": "=<REPLACE_WITH_YOUR_SUPABASE_URL>/rest/v1/leads_enriched?query=eq.{{ENCODED_QUERY}}&select=id,email,phone,industry_id",
+        "options": {}
+      },
+      "name": "Get enriched leads for query",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [
+        -528,
+        48
+      ],
+      "id": "1f9a2986-d6ac-4603-b7ca-65c1cbbe1c54"
+    },
+    {
+      "parameters": {
+        "functionCode": "const total = $items(\"Get total leads for query\").length ? $items(\"Get total leads for query\").map(i=>i.json).length : 0; const enriched = $items(\"Get enriched leads for query\").map(i=>i.json) || []; const emails = enriched.filter(e=>e.email).length; const phones = enriched.filter(e=>e.phone).length; const industries = enriched.filter(e=>e.industry_id).length; const query = $node[\"Set Search\"].json.query || ''; const chatId = $node[\"Set Search\"].json.chatId || ''; return [{ json: { total, enriched: enriched.length, emails, phones, industries, query, chatId } }];"
+      },
+      "name": "Build Summary",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        -304,
+        -48
+      ],
+      "id": "9dadff30-1b60-48bf-a3dd-809f1932dad9"
+    },
+    {
+      "parameters": {
+        "chatId": "={{$json.chatId}}",
+        "text": "📊 Enrichment abgeschlossen:\\n- Gesamt-Leads: {{$json.total}}\\n- Verarbeitete Enriched-Einträge: {{$json.enriched}}\\n- Mit Email: {{$json.emails}}\\n- Mit Telefon: {{$json.phones}}\\n- Branchen erkannt: {{$json.industries}}",
+        "additionalFields": {}
+      },
+      "name": "Telegram Final Summary",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -48
+      ],
+      "id": "810cb376-36eb-4672-826f-6a50a7a528ef",
+      "webhookId": "9490c2b3-3abd-4456-bc68-c379314b76fb",
+      "credentials": {
+        "telegramApi": {
+          "id": "LZstxZO4JJkb14sx",
+          "name": "Telegram account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "id": "6fa30ea1-fd89-41c8-9cdc-f2fc8a141c5b",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1,
+      "position": [
+        -432,
+        -720
+      ],
+      "webhookId": "67fc069d-6e29-437c-94d0-6c8398eff35d",
+      "credentials": {
+        "telegramApi": {
+          "id": "LZstxZO4JJkb14sx",
+          "name": "Telegram account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const text = $json.message?.text || ''; const m = text.match(/\\/search\\s+(.+?)\\s+in\\s+(.+)/i); if (!m) return [{json:{error:'invalid_format',chatId:$json.message?.chat?.id}}]; return [{json:{branche:m[1].trim(),ort:m[2].trim(),query:`${m[1].trim()} in ${m[2].trim()}`,chatId:$json.message.chat.id}}];"
+      },
+      "id": "9e203896-e031-4c27-b610-3058813a258a",
+      "name": "Parse Command",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        -96,
+        -720
+      ]
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "query",
+              "value": "={{$json.query}}"
+            },
+            {
+              "name": "chatId",
+              "value": "={{$json.chatId}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "739eba40-b93e-4d4e-bc39-2b52eef99977",
+      "name": "Set Search",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 1,
+      "position": [
+        240,
+        -720
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://serpapi.com/search.json",
+        "options": {},
+        "queryParametersUi": {
+          "parameter": [
+            {
+              "name": "engine",
+              "value": "google_maps"
+            },
+            {
+              "name": "type",
+              "value": "search"
+            },
+            {
+              "name": "q",
+              "value": "={{$json.query}}"
+            },
+            {
+              "name": "num",
+              "value": "20"
+            },
+            {
+              "name": "api_key",
+              "value": "4a70cda3d29edcd57f715da813a548d967ea38dde721d16f25b6442df29f6bf2"
+            }
+          ]
+        }
+      },
+      "id": "7ed67b2c-1c9a-4333-ab4b-b6f767d3b8fc",
+      "name": "SerpAPI Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [
+        496,
+        -720
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "const results = $json.local_results || $json.results || [];\n\nfunction detectCountry(address) {\n  if (!address) return '';\n  const a = address.toLowerCase();\n\n  // 🇩🇪 German-speaking\n  if (/(germany|deutschland)/.test(a)) return 'DE';\n  if (/(austria|österreich)/.test(a)) return 'AT';\n  if (/(switzerland|schweiz|suisse)/.test(a)) return 'CH';\n\n  // 🇪🇸 Spanish-speaking\n  if (/(spain|españa)/.test(a)) return 'ES';\n  if (/(mexico|méxico)/.test(a)) return 'MX';\n  if (/(argentina)/.test(a)) return 'AR';\n  if (/(colombia)/.test(a)) return 'CO';\n  if (/(chile)/.test(a)) return 'CL';\n  if (/(peru|perú)/.test(a)) return 'PE';\n  if (/(uruguay)/.test(a)) return 'UY';\n  if (/(venezuela)/.test(a)) return 'VE';\n  if (/(ecuador)/.test(a)) return 'EC';\n  if (/(bolivia)/.test(a)) return 'BO';\n  if (/(paraguay)/.test(a)) return 'PY';\n  if (/(guatemala)/.test(a)) return 'GT';\n  if (/(honduras)/.test(a)) return 'HN';\n  if (/(el salvador)/.test(a)) return 'SV';\n  if (/(costa rica)/.test(a)) return 'CR';\n  if (/(panama)/.test(a)) return 'PA';\n  if (/(dominican republic|república dominicana)/.test(a)) return 'DO';\n\n  // 🇬🇧 English-speaking\n  if (/(united kingdom|england|scotland|wales|northern ireland)/.test(a)) return 'GB';\n  if (/(united states|usa|u\\.s\\.a\\.)/.test(a)) return 'US';\n  if (/(canada)/.test(a)) return 'CA';\n  if (/(australia)/.test(a)) return 'AU';\n  if (/(new zealand)/.test(a)) return 'NZ';\n  if (/(ireland)/.test(a)) return 'IE';\n  if (/(south africa)/.test(a)) return 'ZA';\n  if (/(nigeria)/.test(a)) return 'NG';\n  if (/(kenya)/.test(a)) return 'KE';\n  if (/(philippines)/.test(a)) return 'PH';\n  if (/(singapore)/.test(a)) return 'SG';\n  if (/(jamaica)/.test(a)) return 'JM';\n\n  // 🇫🇷 French-speaking (optional, falls du später erweiterst)\n  if (/(france|république française)/.test(a)) return 'FR';\n  if (/(belgium|belgique)/.test(a)) return 'BE';\n  if (/(luxembourg|luxemburg)/.test(a)) return 'LU';\n  if (/(canada)/.test(a) && /quebec/.test(a)) return 'CA-FR';\n\n  return '';\n}\n\nreturn results.map(r => {\n  const address = r.address || '';\n  const countryCode = r.country || r.country_code || r.countryCode || detectCountry(address);\n  const city = (address.split(',').slice(-2)[0] || '').trim();\n\n  return {\n    json: {\n      name: (r.title || r.name || '') + '',\n      address,\n      phone: (r.phone || r.telephone || '') + '',\n      website: (r.website || (r.links && r.links.website) || '') + '',\n      category: (r.type || r.category || '') + '',\n      city,\n      country_code: countryCode,\n      query: $node[\"Set Search\"].json[\"query\"]\n    }\n  };\n});\n"
+      },
+      "id": "4c27b4c8-4b45-4dda-8a5e-b17b24538c42",
+      "name": "Extract Results",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        752,
+        -704
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 5,
+        "options": {}
+      },
+      "id": "59b4767e-677d-48a3-a4c0-ca4ffd832c96",
+      "name": "Split In Batches",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 1,
+      "position": [
+        160,
+        -416
+      ]
+    },
+    {
+      "parameters": {
+        "requestMethod": "POST",
+        "url": "=https://eimumrausnxcwtndwpuz.supabase.co/rest/v1/leads_raw?on_conflict=website",
+        "allowUnauthorizedCerts": true,
+        "jsonParameters": true,
+        "options": {},
+        "bodyParametersJson": "{\"name\":\"{{$json.name}}\",\"address\":\"{{$json.address}}\",\"phone\":\"{{$json.phone}}\",\"website\":\"{{$json.website}}\",\"category\":\"{{$json.category}}\",\"city\":\"{{$json.city}}\",\"country_code\":\"{{$json.country_code}}\",\"query\":\"{{$json.query}}\",\"source\":\"serpapi\"}",
+        "headerParametersJson": "{\n  \"apikey\": \"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVpbXVtcmF1c254Y3d0bmR3cHV6Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc2MDcwNTU0MSwiZXhwIjoyMDc2MjgxNTQxfQ.ZiUVWISOj1Wi9Di8DEFnmIWFfwNP1uKkNMJcyx9PEKw\",\n  \"Authorization\": \"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVpbXVtcmF1c254Y3d0bmR3cHV6Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc2MDcwNTU0MSwiZXhwIjoyMDc2MjgxNTQxfQ.ZiUVWISOj1Wi9Di8DEFnmIWFfwNP1uKkNMJcyx9PEKw\",\n  \"Content-Type\": \"application/json\",\n  \"Prefer\": \"return=representation,resolution=merge-duplicates\"\n}\n"
+      },
+      "id": "c334c624-0522-4362-912c-baf7e0b233fe",
+      "name": "Insert leads_raw",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [
+        448,
+        -400
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Prep Enrichment": {
+      "main": [
+        [
+          {
+            "node": "Fetch Website HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Website HTML": {
+      "main": [
+        [
+          {
+            "node": "Extract Email/Phone/Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Email/Phone/Text": {
+      "main": [
+        [
+          {
+            "node": "Detect Lang (country/fallback)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Detect Lang (country/fallback)": {
+      "main": [
+        [
+          {
+            "node": "Load Industry Keywords (lang)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Industry Keywords (lang)": {
+      "main": [
+        [
+          {
+            "node": "Match Industry Keywords",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match Industry Keywords": {
+      "main": [
+        [
+          {
+            "node": "Insert leads_enriched",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get total leads for query": {
+      "main": [
+        [
+          {
+            "node": "Build Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get enriched leads for query": {
+      "main": [
+        [
+          {
+            "node": "Build Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Summary": {
+      "main": [
+        [
+          {
+            "node": "Telegram Final Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Parse Command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Command": {
+      "main": [
+        [
+          {
+            "node": "Set Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Search": {
+      "main": [
+        [
+          {
+            "node": "SerpAPI Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SerpAPI Search": {
+      "main": [
+        [
+          {
+            "node": "Extract Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Results": {
+      "main": [
+        [
+          {
+            "node": "Split In Batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split In Batches": {
+      "main": [
+        [
+          {
+            "node": "Insert leads_raw",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert leads_raw": {
+      "main": [
+        [
+          {
+            "node": "Prep Enrichment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "8fb8cae6-5178-4a9a-bf9f-1f0fc58c072d",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "1392867a8d0b0190a0f6e17be02732e74bd641d3b51d9847694233ecdd97c0bd"
+  },
+  "id": "6u4NbrEyGKEyCXzg",
+  "tags": []
+}
